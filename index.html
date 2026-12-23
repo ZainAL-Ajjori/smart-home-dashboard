@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Home Dashboard</title>
+<!-- MQTT.js: lets the browser talk MQTT over WebSocket -->
+<script src="https://unpkg.com/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+  :root {
+    --bg: #0e1a22; --panel: #15252f; --line: #24394a; --text: #eef4f6; --muted: #93a9b5;
+    --amber: #ffc65c; --coral: #ff7a6b; --mint: #5fe0bd; --sky: #7cc4f2;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text);
+         min-height: 100vh; padding: 24px clamp(16px, 3vw, 44px); }
+  .wrap { max-width: 1240px; margin: 0 auto; }
+
+  /* ---------- Header ---------- */
+  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+  h1 { font-size: 26px; font-weight: 650; letter-spacing: -.3px; }
+  .links { display: flex; gap: 18px; font-size: 14px; color: var(--muted); }
+  .links span { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--coral); transition: .3s; }
+  .ok .dot { background: var(--mint); box-shadow: 0 0 10px var(--mint); }
+
+  /* ---------- Layout ---------- */
+  .main { display: grid; grid-template-columns: 1.45fr 1fr; gap: 20px; }
+  .panel { background: var(--panel); border-radius: 24px; }
+
+  /* ---------- Room scene ---------- */
+  .room { position: relative; overflow: hidden; min-height: 400px; }
+  .room svg { display: block; width: 100%; height: 100%; }
+  .room svg * { transition: opacity .6s, fill .6s, transform .9s; }
+  .night-only, .glow { opacity: 0; }
+  .shade { opacity: 0; }
+  .night .night-only { opacity: 1; }
+  .night .day-only { opacity: 0; }
+  .night .sun { transform: translateY(170px); }
+  .night .shade { opacity: .68; }
+  .night.lit .shade { opacity: .22; }
+  .lit .glow { opacity: .6; }
+  .night.lit .glow { opacity: 1; }
+  .bulb { fill: #6f7f88; }
+  .lit .bulb { fill: #fff1c4; }
+  .chips { position: absolute; left: 18px; right: 18px; bottom: 18px; display: flex; gap: 12px; flex-wrap: wrap; }
+  .chip { background: rgba(9, 18, 24, .82); border-radius: 16px; padding: 10px 18px; font-size: 14px; color: #b9cad3; }
+  .chip b { display: block; font-size: 21px; color: var(--text); font-weight: 650; }
+  .lit #ledText { color: var(--amber); }
+
+  /* ---------- Round buttons ---------- */
+  .control { padding: 26px 24px; display: flex; flex-direction: column; }
+  h2 { font-size: 18px; font-weight: 600; }
+  .buttons { display: flex; justify-content: space-around; gap: 12px; margin: 34px 0 28px; }
+  .btn { background: none; border: 0; color: var(--muted); font: 600 15px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+         display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .btn i { position: relative; width: clamp(76px, 8vw, 100px); aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center;
+           background: #1d313d; border: 2px solid var(--line); color: var(--c); transition: .25s; }
+  .btn svg { width: 38%; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  .btn:hover i { border-color: var(--c); box-shadow: 0 0 18px -4px var(--c); }
+  .btn:active i { transform: scale(.94); }
+  .btn:focus-visible { outline: none; }
+  .btn:focus-visible i { outline: 3px solid var(--text); outline-offset: 5px; }
+  .btn.active { color: var(--text); }
+  .btn.active i { background: var(--c); border-color: var(--c); color: #10202a;
+                  box-shadow: 0 0 0 9px color-mix(in srgb, var(--c) 18%, transparent), 0 0 46px 6px color-mix(in srgb, var(--c) 60%, transparent); }
+  .btn.waiting i::after { content: ""; position: absolute; inset: -10px; border-radius: 50%; border: 2px solid var(--c); animation: ring 1.2s ease-out infinite; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  #btnON { --c: var(--amber); } #btnOFF { --c: var(--coral); } #btnAUTO { --c: var(--mint); }
+  @keyframes ring { from { transform: scale(.95); opacity: .9; } to { transform: scale(1.3); opacity: 0; } }
+  .explain { color: var(--muted); font-size: 15px; line-height: 1.5; text-align: center; min-height: 46px; }
+  #log { list-style: none; border-top: 1px solid var(--line); margin-top: auto; padding-top: 14px; font-size: 13px; color: var(--muted); height: 112px; overflow: hidden; }
+  #log li { display: flex; gap: 12px; padding: 3px 0; }
+  #log time { font-variant-numeric: tabular-nums; flex: none; color: #7a919e; }
+
+  /* ---------- Readings ---------- */
+  .readings { display: grid; grid-template-columns: 1fr 1fr 1.5fr; margin-top: 20px; }
+  .reading { padding: 22px 26px; }
+  .reading + .reading { border-left: 1px solid var(--line); }
+  .name { color: var(--muted); font-size: 15px; }
+  .num { font-size: 40px; font-weight: 600; letter-spacing: -1px; font-variant-numeric: tabular-nums; margin: 4px 0 14px; }
+  .num small { font-size: 19px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+  .bar { position: relative; height: 8px; border-radius: 4px; background: #22384a; }
+  .fill { height: 100%; width: 0; border-radius: 4px; transition: width .6s; }
+  #tempBar { background: var(--coral); } #humBar { background: var(--sky); }
+  .lightbar { background: linear-gradient(90deg, #ffe2a0, #c79b52 45%, #2c4a66 55%, #1b2c40); }
+  .limit { position: absolute; top: -5px; width: 2px; height: 18px; background: var(--text); }
+  .marker { position: absolute; top: 50%; left: 0; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: #fff; border: 4px solid var(--bg); transition: left .6s; }
+  .ends { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-top: 10px; }
+
+  @media (max-width: 900px) {
+    .main { grid-template-columns: 1fr; }
+    .room { min-height: 0; }
+    .room svg { height: auto; }
+    #log { margin-top: 20px; }
+  }
+  @media (max-width: 620px) {
+    .readings { grid-template-columns: 1fr 1fr; }
+    .reading { padding: 18px; }
+    .reading:last-child { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); }
+    .chips { position: static; padding: 14px; }
+    .chip { flex: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::after { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Smart Home</h1>
+    <div class="links">
+      <span id="brokerState"><i class="dot"></i><b>Broker offline</b></span>
+      <span id="espState"><i class="dot"></i><b>ESP32 waiting</b></span>
+    </div>
+  </header>
+
+  <div class="main">
+    <!-- The room: window follows the LDR, lamp follows the LED -->
+    <section class="panel room" id="room">
+      <svg viewBox="0 0 720 480" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Living room showing lamp and daylight state">
+        <defs>
+          <radialGradient id="g"><stop offset="0" stop-color="#ffdc8a" stop-opacity=".95"/><stop offset=".35" stop-color="#ffc65c" stop-opacity=".4"/><stop offset="1" stop-color="#ffc65c" stop-opacity="0"/></radialGradient>
+          <linearGradient id="cone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe2a0" stop-opacity=".55"/><stop offset="1" stop-color="#ffe2a0" stop-opacity="0"/></linearGradient>
+          <clipPath id="win"><rect x="86" y="84" width="190" height="190" rx="6"/></clipPath>
+        </defs>
+        <rect width="720" height="480" fill="#d9e2dc"/>
+        <rect y="366" width="720" height="114" fill="#b98f68"/>
+        <rect y="358" width="720" height="10" fill="#f3f1ea"/>
+        <!-- picture -->
+        <rect x="556" y="122" width="92" height="112" rx="4" fill="#f7f3e9"/><path d="M566 222v-34l24-26 20 22 14-12 14 16v34z" fill="#5d8f86"/><circle cx="622" cy="150" r="9" fill="#e79a62"/>
+        <!-- rug and sofa -->
+        <ellipse cx="440" cy="424" rx="230" ry="30" fill="#d8b48e"/>
+        <rect x="322" y="268" width="236" height="96" rx="22" fill="#3f7c7a"/>
+        <rect x="300" y="308" width="44" height="88" rx="18" fill="#356b69"/><rect x="536" y="308" width="44" height="88" rx="18" fill="#356b69"/>
+        <rect x="336" y="330" width="208" height="58" rx="12" fill="#4b8f8c"/><path d="M440 332v54" stroke="#3f7c7a" stroke-width="3"/>
+        <rect x="350" y="290" width="54" height="50" rx="10" fill="#eab46a" transform="rotate(-8 377 315)"/>
+        <path d="M318 394v18M562 394v18" stroke="#5a4030" stroke-width="8" stroke-linecap="round"/>
+        <!-- plant -->
+        <path d="M632 340c-34-20-38-58-30-76 22 12 32 40 30 76zM634 340c-6-44 8-74 26-90 14 28 4 66-26 90zM636 342c10-30 32-44 52-44-4 24-22 42-52 44z" fill="#4f8a5b"/>
+        <path d="M608 338h54l-8 62h-38z" fill="#c9704f"/>
+        <!-- darkness over the room -->
+        <rect class="shade" width="720" height="480" fill="#081521"/>
+        <!-- window (drawn above the darkness) -->
+        <rect x="76" y="74" width="210" height="210" rx="10" fill="#f6f4ee"/>
+        <g clip-path="url(#win)">
+          <rect x="86" y="84" width="190" height="190" fill="#17304d"/>
+          <g class="night-only" fill="#fff"><circle cx="112" cy="112" r="2"/><circle cx="158" cy="134" r="1.6"/><circle cx="138" cy="186" r="2"/><circle cx="246" cy="192" r="1.8"/><circle cx="198" cy="104" r="1.5"/>
+            <path d="M238 112a27 27 0 1 0 14 44 22 22 0 0 1-14-44z" fill="#f4ecd0"/></g>
+          <rect class="day-only" x="86" y="84" width="190" height="190" fill="#8fd0f0"/>
+          <circle class="sun" cx="228" cy="134" r="24" fill="#ffd66b"/>
+          <g class="day-only" fill="#fff"><ellipse cx="140" cy="150" rx="30" ry="10"/><ellipse cx="156" cy="142" rx="18" ry="11"/></g>
+          <path d="M86 244q50-34 96-8t94-14v52H86z" fill="#3f7359"/>
+        </g>
+        <path d="M181 84v190M86 179h190" stroke="#f6f4ee" stroke-width="7"/>
+        <rect x="66" y="280" width="230" height="12" rx="4" fill="#fff"/>
+        <!-- hanging lamp -->
+        <path class="glow" d="M394 142h92l110 260H284z" fill="url(#cone)"/>
+        <circle class="glow" cx="440" cy="146" r="190" fill="url(#g)"/>
+        <path d="M440 0v88" stroke="#2c3b43" stroke-width="4"/>
+        <circle class="bulb" cx="440" cy="142" r="17"/>
+        <path d="M426 86h28l38 54H388z" fill="#e2784f"/>
+      </svg>
+      <div class="chips">
+        <div class="chip">Room is<b id="roomText">--</b></div>
+        <div class="chip">Lamp (LED) is<b id="ledText">--</b></div>
+      </div>
+    </section>
+
+    <section class="panel control">
+      <h2>Lamp control</h2>
+      <div class="buttons">
+        <button class="btn" id="btnON"><i><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></i>ON</button>
+        <button class="btn" id="btnOFF"><i><svg viewBox="0 0 24 24"><path d="M12 3v9M6.5 6.8a8 8 0 1 0 11 0"/></svg></i>OFF</button>
+        <button class="btn" id="btnAUTO"><i><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-3.6M4 4v4h4M4 13a8 8 0 0 0 14.5 3.6M20 20v-4h-4"/></svg></i>AUTO</button>
+      </div>
+      <p class="explain" id="explain">Waiting for the house to report its state.</p>
+      <ul id="log"></ul>
+    </section>
+  </div>
+
+  <section class="panel readings">
+    <div class="reading"><div class="name">Temperature</div>
+      <div class="num"><span id="temp">--</span> <small>°C</small></div><div class="bar"><div class="fill" id="tempBar"></div></div></div>
+    <div class="reading"><div class="name">Humidity</div>
+      <div class="num"><span id="hum">--</span> <small>%</small></div><div class="bar"><div class="fill" id="humBar"></div></div></div>
+    <div class="reading"><div class="name">Light sensor (ADC)</div>
+      <div class="num" id="light">--</div>
+      <div class="bar lightbar"><div class="limit" id="limit"></div><div class="marker" id="marker"></div></div>
+      <div class="ends"><span>0, bright</span><span>dark above 2000</span><span>4095, dark</span></div></div>
+  </section>
+</div>
+
+<script>
+  // ---------- Settings (must match the ESP32 code) ----------
+  const BROKER_URL = "wss://broker.hivemq.com:8884/mqtt";   // MQTT over secure WebSocket
+  const BASE = "zainalajjouri/smarthome/";
+  const TOPIC_CMD = BASE + "cmd";
+  const DARK_THRESHOLD = 2000;
+  const OFFLINE_MS = 20000;   // no readings for this long -> ESP32 not responding
+  const RETRY_MS = 4000;      // send the command again if the ESP32 did not apply it
+
+  const $ = (id) => document.getElementById(id);
+  const buttons = { ON: $("btnON"), OFF: $("btnOFF"), AUTO: $("btnAUTO") };
+  const explain = {
+    ON:   "The lamp stays on, even in daylight.",
+    OFF:  "The lamp stays off, even in the dark.",
+    AUTO: "The light sensor decides: the lamp turns on when the room is dark."
+  };
+
+  const real  = { led: null, mode: null };   // last state reported by the ESP32
+  const shown = { led: null, mode: null };   // what the page is showing now
+  let isDark = null;
+  let pending = null;                        // command waiting for the ESP32
+  let lastData = 0;
+  let client = null;
+
+  // ---------- Draw the page from the current state ----------
+  function render() {
+    $("room").classList.toggle("night", isDark === true);
+    $("room").classList.toggle("lit", shown.led === true);
+    $("roomText").textContent = isDark === null ? "--" : isDark ? "Dark" : "Bright";
+    $("ledText").textContent = shown.led === null ? "--" : shown.led ? "On" : "Off";
+    const late = pending && !pending.confirmedAt && Date.now() - pending.startedAt > RETRY_MS;
+    if (late) $("explain").textContent = "Waiting for the ESP32 to apply " + pending.cmd + ". Check that Wokwi is running.";
+    else if (shown.mode) $("explain").textContent = explain[shown.mode];
+    for (const [name, b] of Object.entries(buttons)) {
+      b.classList.toggle("active", name === shown.mode);
+      b.classList.toggle("waiting", !!pending && !pending.confirmedAt && pending.cmd === name);
+      b.setAttribute("aria-pressed", name === shown.mode);
+    }
+  }
+
+  function log(text) {
+    const li = document.createElement("li"), t = document.createElement("time"), s = document.createElement("span");
+    t.textContent = new Date().toLocaleTimeString("en-GB");
+    s.textContent = text;
+    li.append(t, s);
+    $("log").prepend(li);
+    while ($("log").children.length > 4) $("log").lastChild.remove();
+  }
+
+  function setLink(id, ok, text) {
+    $(id).classList.toggle("ok", ok);
+    $(id).querySelector("b").textContent = text;
+  }
+
+  function setBroker(ok) {
+    setLink("brokerState", ok, ok ? "Broker connected" : "Broker offline");
+    Object.values(buttons).forEach(b => b.disabled = !ok);
+  }
+
+  // ---------- Commands ----------
+  // retain = the broker keeps the last command, so the ESP32 still gets it
+  // when it subscribes again after a lost connection or a restart
+  function send(cmd) {
+    client.publish(TOPIC_CMD, cmd, { retain: true });
+  }
+
+  // Show the command immediately, and keep it until the ESP32 confirms it
+  function showCommand(cmd, own) {
+    pending = { cmd, own, startedAt: Date.now(), sentAt: Date.now(), confirmedAt: 0 };
+    shown.mode = cmd;
+    shown.led = cmd === "ON" ? true : cmd === "OFF" ? false : isDark;
+    render();
+  }
+
+  function onMode(mode) {
+    real.mode = mode;
+    if (!pending) shown.mode = mode;
+    else if (mode === pending.cmd && !pending.confirmedAt) {
+      pending.confirmedAt = Date.now();
+      log("ESP32 confirmed " + mode);
+    }
+    else if (pending.own && !pending.confirmedAt && Date.now() - pending.sentAt > RETRY_MS) {
+      pending.sentAt = Date.now();           // online but still in the old mode: send again
+      send(pending.cmd);
+      log("Sent " + pending.cmd + " again");
+    }
+  }
+
+  function onLed(on) {
+    real.led = on;
+    // Right after a command an old LED value can still arrive: ignore it
+    if (pending && !(pending.confirmedAt && (on === shown.led || Date.now() - pending.confirmedAt > 1000))) return;
+    if (pending) { pending = null; shown.mode = real.mode; }
+    shown.led = on;
+  }
+
+  // ---------- Start ----------
+  $("limit").style.left = DARK_THRESHOLD / 4095 * 100 + "%";
+  setBroker(false);
+  render();
+
+  if (typeof mqtt === "undefined") {
+    log("Could not load MQTT.js. Check the internet and refresh.");
+  } else {
+    // 1) Connect to the broker
+    const clientId = "zain-dashboard-" + Math.random().toString(16).slice(2, 10);
+    client = mqtt.connect(BROKER_URL, { clientId, reconnectPeriod: 2000 });
+
+    // 2) Subscribe to all Smart Home topics
+    client.on("connect", () => { setBroker(true); log("Connected to the broker"); client.subscribe(BASE + "#"); });
+    client.on("close", () => setBroker(false));
+    client.on("error", (e) => log("Error: " + e.message));
+
+    // 3) Receive messages
+    client.on("message", (topic, payload, packet) => {
+      const msg = payload.toString().trim();
+      const name = topic.slice(BASE.length);
+
+      if (name === "cmd") {                  // a command from this page or another device
+        const cmd = msg.toUpperCase();
+        if (packet.retain) return;           // old stored command, not a new press
+        if (buttons[cmd] && !(pending && pending.cmd === cmd)) showCommand(cmd, false);
+        return;
+      }
+      lastData = Date.now();
+      setLink("espState", true, "ESP32 online");
+
+      if (name === "temperature") { $("temp").textContent = msg; $("tempBar").style.width = Math.min(100, Math.max(0, msg / 50 * 100)) + "%"; }
+      else if (name === "humidity") { $("hum").textContent = msg; $("humBar").style.width = Math.min(100, Math.max(0, +msg)) + "%"; }
+      else if (name === "light") { $("light").textContent = msg; $("marker").style.left = msg / 4095 * 100 + "%"; isDark = +msg > DARK_THRESHOLD; if (pending && pending.cmd === "AUTO") shown.led = isDark; }
+      else if (name === "led")  onLed(msg === "ON");
+      else if (name === "mode" && buttons[msg]) onMode(msg);
+      render();
+    });
+
+    // 4) Send commands
+    for (const [cmd, b] of Object.entries(buttons)) {
+      b.addEventListener("click", () => {
+        send(cmd);
+        log("Sent " + cmd);
+        showCommand(cmd, true);
+      });
+    }
+
+    setInterval(() => {
+      if (lastData && Date.now() - lastData > OFFLINE_MS) setLink("espState", false, "ESP32 not responding");
+      if (pending) render();
+    }, 1000);
+  }
+</script>
+</body>
+</html>
